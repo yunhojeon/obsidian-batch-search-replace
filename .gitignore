@@ -9,3 +9,6 @@ data.json
 
 # Source maps
 *.js.map
+
+# vim edited
+*~

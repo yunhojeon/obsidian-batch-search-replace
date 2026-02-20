@@ -1,11 +1,12 @@
 {
 	"name": "obsidian-batch-search-replace",
-	"version": "1.0.0",
+	"version": "0.1.0",
 	"description": "Vault-wide find and replace for Obsidian",
 	"main": "main.js",
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
-		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"release": "npm run build && gh release create $npm_package_version main.js manifest.json styles.css --generate-notes"
 	},
 	"keywords": [],
 	"license": "MIT",
