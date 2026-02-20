@@ -1,0 +1,22 @@
+{
+	"name": "obsidian-batch-search-replace",
+	"version": "1.0.0",
+	"description": "Vault-wide find and replace for Obsidian",
+	"main": "main.js",
+	"scripts": {
+		"dev": "node esbuild.config.mjs",
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
+	},
+	"keywords": [],
+	"license": "MIT",
+	"devDependencies": {
+		"@types/node": "^16.11.6",
+		"esbuild": "^0.24.0",
+		"obsidian": "latest",
+		"tslib": "^2.4.0",
+		"typescript": "^5.4.0"
+	},
+	"dependencies": {
+		"picomatch": "^4.0.2"
+	}
+}

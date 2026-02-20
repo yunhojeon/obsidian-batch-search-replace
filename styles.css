@@ -1,0 +1,344 @@
+/* ── Container ─────────────────────────────────────────── */
+
+.bsr-container {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	overflow: hidden;
+}
+
+/* ── Input area ────────────────────────────────────────── */
+
+.bsr-inputs {
+	padding: 8px;
+	flex-shrink: 0;
+}
+
+.bsr-search-row {
+	display: flex;
+	gap: 4px;
+	align-items: flex-start;
+}
+
+.bsr-replace-chevron {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	min-height: 28px;
+	cursor: pointer;
+	border-radius: 4px;
+	flex-shrink: 0;
+}
+
+.bsr-replace-chevron:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.bsr-search-col {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.bsr-input-row {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	background-color: var(--background-modifier-form-field);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 4px;
+	padding: 0 2px;
+}
+
+.bsr-input-row:focus-within {
+	border-color: var(--interactive-accent);
+}
+
+.bsr-field {
+	flex: 1;
+	border: none !important;
+	box-shadow: none !important;
+	background: transparent !important;
+	padding: 4px 6px;
+	font-size: 13px;
+	min-width: 0;
+	outline: none;
+}
+
+.bsr-input-actions {
+	display: flex;
+	gap: 1px;
+	flex-shrink: 0;
+}
+
+/* ── Toggle buttons (Aa, ab, .*) ───────────────────────── */
+
+.bsr-toggle-btn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 24px;
+	border-radius: 3px;
+	cursor: pointer;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--text-muted);
+	user-select: none;
+}
+
+.bsr-toggle-btn:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.bsr-toggle-btn.is-active {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+/* ── Action buttons (replace all, etc.) ────────────────── */
+
+.bsr-action-btn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 24px;
+	border-radius: 3px;
+	cursor: pointer;
+}
+
+.bsr-action-btn:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+/* ── Replace row ───────────────────────────────────────── */
+
+.bsr-replace-row {
+	/* shown/hidden via JS */
+}
+
+/* ── Error message ─────────────────────────────────────── */
+
+.bsr-error {
+	color: var(--text-error);
+	font-size: 12px;
+	padding: 4px 0 0 24px;
+}
+
+.bsr-field.has-error {
+	color: var(--text-error);
+}
+
+.bsr-input-row:has(.has-error) {
+	border-color: var(--text-error);
+}
+
+/* ── File filter section ───────────────────────────────── */
+
+.bsr-filter-section {
+	margin-top: 6px;
+	padding-left: 24px;
+}
+
+.bsr-filter-section summary {
+	font-size: 11px;
+	color: var(--text-muted);
+	cursor: pointer;
+	user-select: none;
+}
+
+.bsr-filter-section summary:hover {
+	color: var(--text-normal);
+}
+
+.bsr-filter-field {
+	display: block;
+	width: 100%;
+	margin-top: 4px;
+	padding: 3px 6px;
+	font-size: 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 4px;
+	background-color: var(--background-modifier-form-field);
+}
+
+.bsr-filter-field:focus {
+	border-color: var(--interactive-accent);
+	outline: none;
+}
+
+/* ── Status bar ────────────────────────────────────────── */
+
+.bsr-status {
+	padding: 4px 8px;
+	font-size: 12px;
+	color: var(--text-muted);
+	flex-shrink: 0;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* ── Results area ──────────────────────────────────────── */
+
+.bsr-results {
+	flex: 1;
+	overflow-y: auto;
+	overflow-x: hidden;
+}
+
+/* ── File group ────────────────────────────────────────── */
+
+.bsr-file-group {
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.bsr-file-header {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 8px;
+	cursor: pointer;
+	font-size: 13px;
+	user-select: none;
+	background-color: var(--background-secondary);
+}
+
+.bsr-file-header:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.bsr-file-chevron {
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+}
+
+.bsr-file-icon {
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	color: var(--text-muted);
+}
+
+.bsr-file-name {
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.bsr-file-path {
+	color: var(--text-muted);
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	margin-left: 4px;
+}
+
+.bsr-match-count {
+	margin-left: auto;
+	flex-shrink: 0;
+	font-size: 11px;
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-radius: 10px;
+	padding: 0 6px;
+	min-width: 18px;
+	text-align: center;
+	line-height: 18px;
+}
+
+/* ── Match rows ────────────────────────────────────────── */
+
+.bsr-file-matches {
+	/* container for match rows */
+}
+
+.bsr-match-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 8px 2px 32px;
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.bsr-match-row:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.bsr-match-line-num {
+	flex-shrink: 0;
+	width: 32px;
+	text-align: right;
+	color: var(--text-muted);
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	margin-right: 4px;
+}
+
+.bsr-match-context {
+	flex: 1;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+	font-family: var(--font-monospace);
+	font-size: 12px;
+}
+
+.bsr-match-context:hover {
+	text-decoration: underline;
+	text-decoration-color: var(--text-muted);
+}
+
+.bsr-match-highlight {
+	background-color: var(--text-highlight-bg);
+	color: var(--text-normal);
+	border-radius: 2px;
+	padding: 0 1px;
+}
+
+.bsr-text-muted {
+	color: var(--text-muted);
+}
+
+/* ── Match action buttons ──────────────────────────────── */
+
+.bsr-match-actions {
+	display: flex;
+	gap: 4px;
+	flex-shrink: 0;
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+
+.bsr-match-row:hover .bsr-match-actions {
+	opacity: 1;
+}
+
+.bsr-replace-single,
+.bsr-dismiss-match {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	border-radius: 4px;
+	cursor: pointer;
+	color: var(--text-muted);
+}
+
+.bsr-replace-single:hover {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.bsr-dismiss-match:hover {
+	background-color: var(--background-modifier-error);
+	color: var(--text-on-accent);
+}

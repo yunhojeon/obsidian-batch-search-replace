@@ -1,0 +1,11 @@
+# Build output
+main.js
+
+# Node
+node_modules
+
+# Obsidian plugin data
+data.json
+
+# Source maps
+*.js.map
