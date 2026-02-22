@@ -33,6 +33,7 @@ export default class BatchSearchReplacePlugin extends Plugin {
 			this.app.workspace.getLeavesOfType(VIEW_TYPE_BATCH_SEARCH);
 		if (existing.length > 0) {
 			this.app.workspace.revealLeaf(existing[0]);
+			(existing[0].view as SearchView).focusInput();
 			return;
 		}
 
@@ -43,6 +44,7 @@ export default class BatchSearchReplacePlugin extends Plugin {
 				active: true,
 			});
 			this.app.workspace.revealLeaf(leaf);
+			(leaf.view as SearchView).focusInput();
 		}
 	}
 

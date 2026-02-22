@@ -57,9 +57,23 @@ export class SearchView extends ItemView {
 		this.buildInputArea(container);
 		this.buildStatusBar(container);
 		this.buildResultsArea(container);
+
+		this.registerEvent(
+			this.app.workspace.on("active-leaf-change", (leaf) => {
+				if (leaf === this.leaf) {
+					this.searchInput.focus();
+				}
+			})
+		);
+
+		this.searchInput.focus();
 	}
 
 	async onClose() {}
+
+	focusInput() {
+		this.searchInput.focus();
+	}
 
 	// ── Input area ──────────────────────────────────────────────
 
