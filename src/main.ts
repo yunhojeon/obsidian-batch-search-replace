@@ -26,7 +26,7 @@ export default class BatchSearchReplacePlugin extends Plugin {
 		});
 	}
 
-	onunload() {}
+	onunload() { }
 
 	async activateView() {
 		const existing =
@@ -37,7 +37,7 @@ export default class BatchSearchReplacePlugin extends Plugin {
 			return;
 		}
 
-		const leaf = this.app.workspace.getRightLeaf(false);
+		const leaf = this.app.workspace.getLeftLeaf(false);
 		if (leaf) {
 			await leaf.setViewState({
 				type: VIEW_TYPE_BATCH_SEARCH,

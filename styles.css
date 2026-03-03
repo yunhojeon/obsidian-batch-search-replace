@@ -187,6 +187,7 @@
 	flex: 1;
 	overflow-y: auto;
 	overflow-x: hidden;
+	position: relative;
 }
 
 /* ── File group ────────────────────────────────────────── */
@@ -262,13 +263,13 @@
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	padding: 2px 8px 2px 32px;
+	padding: 2px 2px 2px 2px;
 	font-size: 13px;
 	line-height: 20px;
 }
 
 .bsr-match-row:hover {
-	background-color: var(--background-modifier-hover);
+	background-color: var(--text-selection);
 }
 
 .bsr-match-line-num {
@@ -292,8 +293,8 @@
 }
 
 .bsr-match-context:hover {
-	text-decoration: underline;
 	text-decoration-color: var(--text-muted);
+
 }
 
 .bsr-match-highlight {
@@ -341,4 +342,28 @@
 .bsr-dismiss-match:hover {
 	background-color: var(--background-modifier-error);
 	color: var(--text-on-accent);
+}
+
+/* ── Context hover overlay ─────────────────────────────── */
+
+.bsr-context-overlay {
+	position: absolute;
+	z-index: 10;
+	left: 8px;
+	right: 8px;
+	background-color: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25), 0 2px 6px rgba(0, 0, 0, 0.1);
+	padding: 8px 10px;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.bsr-overlay-text {
+	font-family: var(--font-monospace);
+	font-size: 12px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	word-wrap: break-word;
 }

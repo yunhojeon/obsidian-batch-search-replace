@@ -30,6 +30,7 @@ export class SearchView extends ItemView {
 	private searchGeneration = 0;
 	private collapsedFiles: Set<string> = new Set();
 	private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private contextOverlay: HTMLElement | null = null;
 
 	constructor(leaf: WorkspaceLeaf, plugin: BatchSearchReplacePlugin) {
 		super(leaf);
@@ -69,7 +70,7 @@ export class SearchView extends ItemView {
 		this.searchInput.focus();
 	}
 
-	async onClose() {}
+	async onClose() { }
 
 	focusInput() {
 		this.searchInput.focus();
@@ -268,10 +269,16 @@ export class SearchView extends ItemView {
 
 	private buildResultsArea(container: HTMLElement) {
 		this.resultsContainer = container.createDiv("bsr-results");
+		this.contextOverlay = this.resultsContainer.createDiv("bsr-context-overlay");
+		this.contextOverlay.style.display = "none";
 	}
 
 	private renderResults() {
 		this.resultsContainer.empty();
+
+		// Recreate overlay (destroyed by empty())
+		this.contextOverlay = this.resultsContainer.createDiv("bsr-context-overlay");
+		this.contextOverlay.style.display = "none";
 
 		for (const fileResult of this.results) {
 			const activeMatches = fileResult.matches.filter(
@@ -344,6 +351,14 @@ export class SearchView extends ItemView {
 	) {
 		const row = parent.createDiv("bsr-match-row");
 
+		// Hover for broader context overlay
+		row.addEventListener("mouseenter", () => {
+			this.showContextOverlay(row, match);
+		});
+		row.addEventListener("mouseleave", () => {
+			this.hideContextOverlay();
+		});
+
 		// Line number
 		row.createSpan({
 			text: String(match.line + 1),
@@ -353,8 +368,8 @@ export class SearchView extends ItemView {
 		// Context with highlighted match
 		// Keep before-context short so the highlight is always visible
 		// (CSS text-overflow: ellipsis truncates from the right)
-		const BEFORE_CHARS = 20;
-		const AFTER_CHARS = 80;
+		const BEFORE_CHARS = 10;
+		const AFTER_CHARS = 20;
 		const context = row.createSpan("bsr-match-context");
 		const beforeStart = Math.max(0, match.col - BEFORE_CHARS);
 		const before = match.lineText.substring(beforeStart, match.col);
@@ -383,21 +398,34 @@ export class SearchView extends ItemView {
 		// Click to open file at line
 		context.addEventListener("click", async () => {
 			const leaf = this.app.workspace.getLeaf(false);
-			await leaf.openFile(fileResult.file);
-			const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-			if (view) {
+			await leaf.openFile(fileResult.file, { active: true });
+
+			const view = leaf.view;
+			if (view instanceof MarkdownView) {
 				const editor = view.editor;
-				editor.setCursor({ line: match.line, ch: match.col });
-				editor.scrollIntoView(
-					{
-						from: { line: match.line, ch: match.col },
-						to: {
-							line: match.line,
-							ch: match.col + match.matchText.length,
+				const place = () => {
+					editor.setSelection(
+						{ line: match.line, ch: match.col },
+						{ line: match.line, ch: match.col + match.matchText.length }
+					);
+					editor.scrollIntoView(
+						{
+							from: { line: match.line, ch: match.col },
+							to: {
+								line: match.line,
+								ch: match.col + match.matchText.length,
+							},
 						},
-					},
-					true
-				);
+						true
+					);
+					editor.focus();
+				};
+				// First attempt after paint, second after CodeMirror
+				// finishes its async viewport measure.
+				requestAnimationFrame(() => {
+					place();
+					setTimeout(place, 100);
+				});
 			}
 		});
 
@@ -427,6 +455,86 @@ export class SearchView extends ItemView {
 			this.ignoredIds.add(match.id);
 			this.renderResults();
 		});
+	}
+
+	// ── Context overlay ────────────────────────────────────────
+
+	private async showContextOverlay(
+		row: HTMLElement,
+		match: (typeof this.results)[0]["matches"][0]
+	) {
+		if (!this.contextOverlay) return;
+
+		const BEFORE = 100;
+		const AFTER = 100;
+
+		let content: string;
+		try {
+			content = await this.app.vault.cachedRead(match.file);
+		} catch {
+			return;
+		}
+
+		const start = Math.max(0, match.startOffset - BEFORE);
+		const end = Math.min(
+			content.length,
+			match.endOffset + AFTER
+		);
+
+		const before = content.substring(start, match.startOffset);
+		const matchText = content.substring(
+			match.startOffset,
+			match.endOffset
+		);
+		const after = content.substring(match.endOffset, end);
+
+		this.contextOverlay.empty();
+		const textEl = this.contextOverlay.createDiv("bsr-overlay-text");
+
+		if (start > 0) {
+			textEl.createSpan({ text: "...", cls: "bsr-text-muted" });
+		}
+		textEl.createSpan({ text: before });
+		textEl.createSpan({
+			text: matchText,
+			cls: "bsr-match-highlight",
+		});
+		textEl.createSpan({ text: after });
+		if (end < content.length) {
+			textEl.createSpan({ text: "...", cls: "bsr-text-muted" });
+		}
+
+		// Position below or above the row depending on available space
+		const rowRect = row.getBoundingClientRect();
+		const containerRect =
+			this.resultsContainer.getBoundingClientRect();
+		const spaceBelow = containerRect.bottom - rowRect.bottom;
+
+		this.contextOverlay.style.display = "";
+		// Measure overlay height after content is set
+		const overlayHeight = this.contextOverlay.offsetHeight;
+
+		const scrollTop = this.resultsContainer.scrollTop;
+		if (spaceBelow < overlayHeight + 4) {
+			// Show above the row
+			const top =
+				rowRect.top -
+				containerRect.top +
+				scrollTop -
+				overlayHeight;
+			this.contextOverlay.style.top = `${top}px`;
+		} else {
+			// Show below the row
+			const top =
+				rowRect.bottom - containerRect.top + scrollTop;
+			this.contextOverlay.style.top = `${top}px`;
+		}
+	}
+
+	private hideContextOverlay() {
+		if (this.contextOverlay) {
+			this.contextOverlay.style.display = "none";
+		}
 	}
 
 	// ── Search execution ────────────────────────────────────────
