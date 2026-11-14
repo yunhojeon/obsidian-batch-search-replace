@@ -86,16 +86,22 @@ interface JosaPair {
 	v: string;
 	/** ㄹ 받침 takes the vowel form (으로/로: "서울로"). */
 	rieulAsVowel?: boolean;
+	/** Consonant form only counts at the end of a word (주격 이 ≠ 이지). */
+	cAtWordEnd?: boolean;
 	/** Vowel form is not this particle when followed by one of these. */
 	vNotBefore?: string;
 	/** Disambiguates forms shared by two pairs (야). */
 	vOnlyBefore?: string;
 	vNeverBefore?: string;
+	/** Finding the vowel form is a guess (it may not be this particle). */
+	vGuess?: boolean;
+	/** Finding the vowel form followed by more Hangul is a guess (철수다방). */
+	vGuessBeforeHangul?: boolean;
 }
 
 const JOSA_PAIRS: JosaPair[] = [
 	{ c: "은", v: "는" },
-	{ c: "이", v: "가" },
+	{ c: "이", v: "가", cAtWordEnd: true },
 	{ c: "을", v: "를" },
 	{ c: "과", v: "와" },
 	{ c: "으로", v: "로", rieulAsVowel: true },
@@ -108,19 +114,47 @@ const JOSA_PAIRS: JosaPair[] = [
 	{ c: "이든", v: "든" },
 	{ c: "이고", v: "고" },
 	{ c: "이면", v: "면" },
-	{ c: "이다", v: "다", vNotBefore: "운워움웠웁" }, // 철수다운 ≠ copula
+	// 서술격 조사 '이다' and its conjugations. After a vowel the '이' is
+	// dropped (철수다), so seeing the vowel form is less certain.
+	{ c: "이다", v: "다", vNotBefore: "운워움웠웁", vGuessBeforeHangul: true },
 	{ c: "이었", v: "였" },
 	{ c: "이에요", v: "예요" },
+	{ c: "이어서", v: "여서", vGuess: true },
+	{ c: "이어야", v: "여야", vGuess: true },
+	{ c: "이어도", v: "여도", vGuess: true },
+	{ c: "이지", v: "지", vGuess: true },
+	{ c: "이니", v: "니", vGuess: true },
+	{ c: "이죠", v: "죠", vGuess: true },
+	{ c: "이던", v: "던", vGuess: true },
+	{ c: "이잖", v: "잖", vGuess: true },
+	{ c: "이래", v: "래", vGuess: true },
+	{ c: "이므로", v: "므로", vGuess: true },
+	{ c: "이거든", v: "거든", vGuess: true },
 	// "야" is either vocative (홍길동아 / 철수야) or copula (홍길동이야 / 철수야).
 	// After a vowel we guess vocative when a comma or "!" follows.
-	{ c: "아", v: "야", vOnlyBefore: ",!~" },
-	{ c: "이야", v: "야", vNeverBefore: ",!~" },
+	{ c: "아", v: "야", vOnlyBefore: ",!~", vGuess: true },
+	{ c: "이야", v: "야", vNeverBefore: ",!~", vGuess: true },
 ];
 
 function takesConsonantForm(ending: Ending, pair: JosaPair): boolean {
 	if (ending === "vowel") return false;
 	if (ending === "rieul" && pair.rieulAsVowel) return false;
 	return true;
+}
+
+function isHangulSyllable(ch: string): boolean {
+	if (!ch) return false;
+	const code = ch.charCodeAt(0);
+	return code >= HANGUL_START && code <= HANGUL_END;
+}
+
+export interface JosaChange {
+	/** Particle text found after the original word. */
+	from: string;
+	/** What it becomes ("" when the copula '이' is dropped). */
+	to: string;
+	/** The rule could be wrong here; ask the user to check. */
+	guess: boolean;
 }
 
 /**
@@ -131,12 +165,12 @@ export function adjustJosa(
 	original: string,
 	replacement: string,
 	after: string
-): { length: number; text: string } | null {
+): JosaChange | null {
 	const newEnding = finalEnding(replacement);
 	if (!newEnding) return null;
 	const oldEnding = finalEnding(original);
 
-	let best: { pair: JosaPair; form: string } | null = null;
+	let best: { pair: JosaPair; form: string; guess: boolean } | null = null;
 	for (const pair of JOSA_PAIRS) {
 		// Only look for the form that fits the original word, which avoids
 		// treating "철수이…" as a particle. Unknown endings (Latin) allow both.
@@ -145,23 +179,44 @@ export function adjustJosa(
 			: [pair.c, pair.v];
 		for (const form of candidates) {
 			if (!after.startsWith(form)) continue;
-			if (form === pair.v) {
-				const next = after.charAt(form.length);
+			const next = after.charAt(form.length);
+			let guess = oldEnding === null;
+			if (form === pair.c) {
+				if (pair.cAtWordEnd && isHangulSyllable(next)) continue;
+			} else {
 				if (pair.vNotBefore && next && pair.vNotBefore.includes(next))
 					continue;
 				if (pair.vOnlyBefore && !(next && pair.vOnlyBefore.includes(next)))
 					continue;
 				if (pair.vNeverBefore && next && pair.vNeverBefore.includes(next))
 					continue;
+				if (pair.vGuess) guess = true;
+				if (pair.vGuessBeforeHangul && isHangulSyllable(next))
+					guess = true;
 			}
-			if (!best || form.length > best.form.length) best = { pair, form };
+			if (!best || form.length > best.form.length)
+				best = { pair, form, guess };
 		}
 	}
-	if (!best) return null;
+
+	if (!best) {
+		// Copula '이' followed by an ending not listed above
+		// (홍길동이잖아요 → 철수잖아요). Only drop it; never insert it, since
+		// text after a vowel-final word may be a suffix (철수네 집).
+		if (
+			oldEnding !== "vowel" &&
+			newEnding === "vowel" &&
+			after.startsWith("이") &&
+			isHangulSyllable(after.charAt(1))
+		) {
+			return { from: "이", to: "", guess: true };
+		}
+		return null;
+	}
 
 	const target = takesConsonantForm(newEnding, best.pair)
 		? best.pair.c
 		: best.pair.v;
 	if (target === best.form) return null;
-	return { length: best.form.length, text: target };
+	return { from: best.form, to: target, guess: best.guess };
 }

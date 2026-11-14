@@ -410,3 +410,110 @@
 	white-space: pre-wrap;
 	word-wrap: break-word;
 }
+/* ── Replacement preview ───────────────────────────── */
+
+.bsr-replace-old {
+	border-radius: 2px;
+	padding: 0 1px;
+}
+
+.bsr-preview-inline .bsr-replace-old {
+	text-decoration: line-through;
+	color: var(--text-muted);
+	background-color: rgba(var(--color-red-rgb), 0.15);
+}
+
+.bsr-replace-new {
+	border-radius: 2px;
+	padding: 0 1px;
+	color: var(--text-normal);
+	background-color: rgba(var(--color-green-rgb), 0.22);
+}
+
+/* 조사 changed to fit the replacement */
+.bsr-josa {
+	color: var(--color-blue);
+	font-weight: 600;
+}
+
+.bsr-josa-guess {
+	color: var(--color-orange);
+	font-weight: 700;
+	outline: 1px solid rgba(var(--color-orange-rgb), 0.9);
+	border-radius: 2px;
+}
+
+/* ── Replace All modal ─────────────────────────────────── */
+
+.bsr-josa-intro {
+	margin-bottom: 8px;
+}
+
+.bsr-josa-groups {
+	max-height: 50vh;
+	overflow-y: auto;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 4px;
+}
+
+.bsr-josa-group {
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.bsr-josa-group:last-child {
+	border-bottom: none;
+}
+
+.bsr-josa-group.is-guess {
+	background-color: rgba(var(--color-orange-rgb), 0.06);
+}
+
+.bsr-josa-group > summary {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	cursor: pointer;
+}
+
+.bsr-josa-group.is-excluded > summary {
+	opacity: 0.5;
+}
+
+.bsr-josa-group.is-excluded > summary .bsr-josa-label {
+	text-decoration: line-through;
+}
+
+.bsr-josa-label {
+	flex: 1;
+}
+
+.bsr-josa-badge {
+	font-size: 11px;
+	padding: 0 6px;
+	border-radius: 8px;
+	color: var(--text-on-accent);
+	background-color: var(--color-orange);
+}
+
+.bsr-josa-examples {
+	padding: 2px 8px 8px 32px;
+	font-size: 12px;
+}
+
+.bsr-josa-example {
+	display: flex;
+	gap: 8px;
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.bsr-josa-example-loc {
+	color: var(--text-muted);
+	flex-shrink: 0;
+}
+
+.bsr-josa-example-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}

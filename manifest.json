@@ -1,7 +1,7 @@
 {
 	"id": "batch-search-replace",
 	"name": "Batch Search & Replace",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"minAppVersion": "0.15.0",
 	"description": "Vault-wide find and replace with regex, file filters, and per-match actions",
 	"author": "dldisud",

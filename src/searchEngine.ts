@@ -6,7 +6,23 @@ import {
 	SearchQuery,
 	ReplaceOptions,
 } from "./types";
-import { adjustJosa, wholeWordPattern } from "./korean";
+import { JosaChange, adjustJosa, wholeWordPattern } from "./korean";
+
+/** What a match (plus any particle after it) will become. */
+export interface ReplacePreview {
+	/** Text that will be replaced: the match plus the old particle. */
+	oldText: string;
+	/** Text it becomes: the replacement plus the new particle. */
+	newText: string;
+	/** The replacement alone ($1 etc. expanded). */
+	replacement: string;
+	josa: JosaChange | null;
+}
+
+/** Groups particle changes for Replace All, e.g. "홍길동은→철수는". */
+export function josaGroupKey(p: ReplacePreview): string {
+	return `${p.oldText}→${p.newText}${p.josa?.guess ? "?" : ""}`;
+}
 
 interface Edit {
 	start: number;
@@ -224,6 +240,45 @@ export class SearchEngine {
 		);
 	}
 
+	/** The replacement text for a match (with $1 etc. expanded). */
+	replacementFor(match: SearchMatch, opts: ReplaceOptions): string {
+		return opts.useRegex
+			? this.expandTemplate(opts.replaceTerm, match)
+			: opts.replaceTerm;
+	}
+
+	/** Preview the replacement of one match, judged from search-time text. */
+	preview(match: SearchMatch, opts: ReplaceOptions): ReplacePreview {
+		const replacement = this.replacementFor(match, opts);
+		const josa = this.josaChange(match, opts);
+		return {
+			oldText: match.matchText + (josa?.from ?? ""),
+			newText: replacement + (josa?.to ?? ""),
+			replacement,
+			josa,
+		};
+	}
+
+	/**
+	 * How the particle after `match` would change, judged from the text
+	 * recorded at search time. `afterText` defaults to the rest of the line.
+	 */
+	josaChange(
+		match: SearchMatch,
+		opts: ReplaceOptions,
+		afterText?: string
+	): JosaChange | null {
+		if (!opts.adjustJosa) return null;
+		const after =
+			afterText ??
+			match.lineText.substring(match.col + match.matchText.length);
+		return adjustJosa(
+			match.matchText,
+			this.replacementFor(match, opts),
+			after
+		);
+	}
+
 	/**
 	 * Work out the edit for one match against the current file content, or
 	 * null if the match no longer exists at its recorded offset.
@@ -236,13 +291,10 @@ export class SearchEngine {
 		const actual = content.substring(match.startOffset, match.endOffset);
 		if (actual !== match.matchText) return null;
 
-		const text = opts.useRegex
-			? this.expandTemplate(opts.replaceTerm, match)
-			: opts.replaceTerm;
 		const edit: Edit = {
 			start: match.startOffset,
 			end: match.endOffset,
-			text,
+			text: this.replacementFor(match, opts),
 		};
 
 		if (opts.adjustJosa) {
@@ -252,10 +304,10 @@ export class SearchEngine {
 				match.endOffset,
 				lineEnd < 0 ? content.length : lineEnd
 			);
-			const josa = adjustJosa(match.matchText, text, after);
+			const josa = this.josaChange(match, opts, after);
 			if (josa) {
-				edit.end += josa.length;
-				edit.text += josa.text;
+				edit.end += josa.from.length;
+				edit.text += josa.to;
 			}
 		}
 		return edit;
@@ -315,15 +367,20 @@ export class SearchEngine {
 	async replaceAll(
 		results: FileSearchResult[],
 		opts: ReplaceOptions,
-		ignoredKeys: Set<string>
+		ignoredKeys: Set<string>,
+		/** Skip matches whose particle change falls in one of these groups. */
+		excludedJosaGroups: Set<string> = new Set()
 	): Promise<{ files: number; matches: number }> {
 		let totalFiles = 0;
 		let totalMatches = 0;
 
 		for (const result of results) {
-			const activeMatches = result.matches.filter(
-				(m) => !ignoredKeys.has(m.key)
-			);
+			const activeMatches = result.matches.filter((m) => {
+				if (ignoredKeys.has(m.key)) return false;
+				if (excludedJosaGroups.size === 0) return true;
+				const p = this.preview(m, opts);
+				return !(p.josa && excludedJosaGroups.has(josaGroupKey(p)));
+			});
 			if (activeMatches.length === 0) continue;
 
 			const count = await this.replaceInFile(

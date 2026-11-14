@@ -10,7 +10,11 @@ import {
 	setIcon,
 } from "obsidian";
 import type BatchSearchReplacePlugin from "./main";
-import { SearchEngine } from "./searchEngine";
+import {
+	ReplacePreview,
+	SearchEngine,
+	josaGroupKey,
+} from "./searchEngine";
 import {
 	FileSearchResult,
 	ReplaceOptions,
@@ -19,6 +23,9 @@ import {
 } from "./types";
 
 export const VIEW_TYPE_BATCH_SEARCH = "batch-search-view";
+
+/** Korean text in the search or replace term enables 조사 adjustment. */
+const HANGUL = /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7A3]/;
 
 /** Delay before re-searching files that changed on disk. */
 const REFRESH_DELAY_MS = 500;
@@ -29,47 +36,195 @@ interface ActiveSearch {
 	exclude: string;
 }
 
-class ConfirmModal extends Modal {
+interface JosaGroup {
+	key: string;
+	preview: ReplacePreview;
+	guess: boolean;
+	matches: SearchMatch[];
+}
+
+/**
+ * Render a replacement preview. Inline style (result rows) strikes through
+ * the old text with the new text right after it; arrow style (Replace All
+ * dialog) shows "old → new". The new particle, if any, gets its own color.
+ */
+function renderPreview(
+	parent: HTMLElement,
+	p: ReplacePreview,
+	style: "inline" | "arrow"
+) {
+	const wrap = parent.createSpan(`bsr-preview bsr-preview-${style}`);
+	wrap.createSpan({ text: p.oldText, cls: "bsr-replace-old" });
+	if (style === "arrow") {
+		wrap.createSpan({ text: " → ", cls: "bsr-text-muted" });
+	}
+	const neu = wrap.createSpan("bsr-replace-new");
+	neu.createSpan({ text: p.replacement });
+
+	const josa = p.josa;
+	if (!josa) return;
+	const cls = josa.guess ? "bsr-josa bsr-josa-guess" : "bsr-josa";
+	if (josa.to) {
+		neu.createSpan({ text: josa.to, cls });
+	} else if (josa.guess) {
+		// The particle was dropped; mark the whole replacement instead.
+		neu.addClass("bsr-josa-guess");
+	}
+	wrap.setAttribute(
+		"aria-label",
+		`조사: ${josa.from} → ${josa.to || "(삭제)"}` +
+			(josa.guess ? " (추정, 확인 필요)" : "")
+	);
+}
+
+const MODAL_EXAMPLES = 5;
+
+class ReplaceAllModal extends Modal {
 	private confirmed = false;
+	private excluded: Set<string> = new Set();
+	private okBtn: HTMLButtonElement;
 
 	constructor(
 		app: App,
-		private message: string,
-		private confirmText: string,
-		private onDone: (confirmed: boolean) => void
+		private replaceTerm: string,
+		private matchCount: number,
+		private fileCount: number,
+		private groups: JosaGroup[],
+		private onDone: (confirmed: boolean, excluded: Set<string>) => void
 	) {
 		super(app);
 	}
 
 	onOpen() {
-		this.contentEl.createEl("p", { text: this.message });
-		const buttons = this.contentEl.createDiv("bsr-confirm-buttons");
+		const { contentEl } = this;
+		contentEl.addClass("bsr-modal");
+		const target = this.replaceTerm
+			? `"${this.replaceTerm}"`
+			: "nothing (delete)";
+		contentEl.createEl("p", {
+			text:
+				`Replace ${plural(this.matchCount, "match", "matches")} in ` +
+				`${plural(this.fileCount, "file", "files")} with ${target}?`,
+		});
 
+		if (this.groups.length > 0) this.renderGroups(contentEl);
+
+		const buttons = contentEl.createDiv("bsr-confirm-buttons");
 		const cancel = buttons.createEl("button", { text: "Cancel" });
 		cancel.addEventListener("click", () => this.close());
 
-		const ok = buttons.createEl("button", {
-			text: this.confirmText,
-			cls: "mod-warning",
-		});
-		ok.addEventListener("click", () => this.confirm());
+		this.okBtn = buttons.createEl("button", { cls: "mod-warning" });
+		this.okBtn.addEventListener("click", () => this.confirm());
+		this.updateOkButton();
 
 		this.scope.register([], "Enter", (e) => {
 			e.preventDefault();
 			this.confirm();
 		});
-		ok.focus();
+		this.okBtn.focus();
+	}
+
+	private renderGroups(contentEl: HTMLElement) {
+		const total = this.groups.reduce((n, g) => n + g.matches.length, 0);
+		const guesses = this.groups
+			.filter((g) => g.guess)
+			.reduce((n, g) => n + g.matches.length, 0);
+
+		const intro = contentEl.createDiv("bsr-josa-intro");
+		intro.createEl("strong", {
+			text:
+				`조사가 바뀌는 매치 ${total}건` +
+				(guesses > 0 ? ` (추정 ${guesses}건 — 확인 필요)` : ""),
+		});
+		intro.createDiv({
+			text: "체크를 해제한 묶음은 치환하지 않고 결과 목록에 남겨 둡니다.",
+			cls: "bsr-text-muted",
+		});
+
+		const list = contentEl.createDiv("bsr-josa-groups");
+		for (const group of this.groups) {
+			const details = list.createEl("details", {
+				cls: "bsr-josa-group",
+			});
+			if (group.guess) {
+				details.open = true;
+				details.addClass("is-guess");
+			}
+			const summary = details.createEl("summary");
+
+			const checkbox = summary.createEl("input", { type: "checkbox" });
+			checkbox.checked = true;
+			checkbox.addEventListener("change", () => {
+				if (checkbox.checked) this.excluded.delete(group.key);
+				else this.excluded.add(group.key);
+				details.toggleClass("is-excluded", !checkbox.checked);
+				this.updateOkButton();
+			});
+
+			const label = summary.createSpan("bsr-josa-label");
+			renderPreview(label, group.preview, "arrow");
+			summary.createSpan({
+				text: `${group.matches.length}건`,
+				cls: "bsr-match-count",
+			});
+			if (group.guess) {
+				summary.createSpan({ text: "추정", cls: "bsr-josa-badge" });
+			}
+
+			const examples = details.createDiv("bsr-josa-examples");
+			for (const m of group.matches.slice(0, MODAL_EXAMPLES)) {
+				const row = examples.createDiv("bsr-josa-example");
+				row.createSpan({
+					text: `${m.file.basename}:${m.line + 1}`,
+					cls: "bsr-josa-example-loc",
+				});
+				const ctx = row.createSpan("bsr-josa-example-text");
+				const end = m.col + group.preview.oldText.length;
+				const start = Math.max(0, m.col - 12);
+				if (start > 0) ctx.createSpan({ text: "…", cls: "bsr-text-muted" });
+				ctx.createSpan({ text: m.lineText.substring(start, m.col) });
+				renderPreview(ctx, group.preview, "inline");
+				ctx.createSpan({ text: m.lineText.substring(end, end + 12) });
+			}
+			if (group.matches.length > MODAL_EXAMPLES) {
+				examples.createDiv({
+					text: `… 외 ${group.matches.length - MODAL_EXAMPLES}건`,
+					cls: "bsr-text-muted",
+				});
+			}
+		}
+	}
+
+	private remaining(): number {
+		let n = this.matchCount;
+		for (const g of this.groups) {
+			if (this.excluded.has(g.key)) n -= g.matches.length;
+		}
+		return n;
+	}
+
+	private updateOkButton() {
+		const n = this.remaining();
+		this.okBtn.setText(
+			this.groups.length > 0 ? `Replace ${n}` : "Replace All"
+		);
+		this.okBtn.disabled = n === 0;
 	}
 
 	private confirm() {
+		if (this.remaining() === 0) return;
 		this.confirmed = true;
 		this.close();
 	}
 
 	onClose() {
 		this.contentEl.empty();
-		this.onDone(this.confirmed);
+		this.onDone(this.confirmed, this.excluded);
 	}
+}
+
+function plural(n: number, one: string, many: string): string {
+	return `${n} ${n === 1 ? one : many}`;
 }
 
 export class SearchView extends ItemView {
@@ -85,6 +240,7 @@ export class SearchView extends ItemView {
 	private statusTextEl: HTMLElement;
 	private replaceRow: HTMLElement;
 	private replaceToggle: HTMLElement;
+	private josaBtn: HTMLElement;
 	private errorEl: HTMLElement;
 
 	private results: FileSearchResult[] = [];
@@ -101,6 +257,9 @@ export class SearchView extends ItemView {
 	private pendingRefresh: Set<string> = new Set();
 	private contextOverlay: HTMLElement | null = null;
 	private hoverToken = 0;
+	private rerenderTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Replace options used while rendering; null when replace is hidden. */
+	private previewOpts: ReplaceOptions | null = null;
 
 	constructor(leaf: WorkspaceLeaf, plugin: BatchSearchReplacePlugin) {
 		super(leaf);
@@ -149,6 +308,7 @@ export class SearchView extends ItemView {
 	async onClose() {
 		if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
 		if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
+		if (this.rerenderTimer !== null) clearTimeout(this.rerenderTimer);
 	}
 
 	/** Focus the search field with its text selected, ready to retype. */
@@ -171,6 +331,7 @@ export class SearchView extends ItemView {
 		this.replaceToggle.addEventListener("click", () => {
 			this.showReplace = !this.showReplace;
 			this.updateReplaceVisibility();
+			this.rerender();
 		});
 
 		const searchCol = searchRow.createDiv("bsr-search-col");
@@ -183,6 +344,7 @@ export class SearchView extends ItemView {
 			cls: "bsr-field",
 		});
 		this.searchInput.addEventListener("input", () => {
+			this.updateJosaVisibility();
 			this.scheduleSearch();
 		});
 
@@ -229,6 +391,15 @@ export class SearchView extends ItemView {
 			placeholder: "Replace",
 			cls: "bsr-field",
 		});
+		this.replaceInput.addEventListener("input", () => {
+			this.updateJosaVisibility();
+			// Particle highlights depend on the replacement text.
+			if (this.rerenderTimer !== null) clearTimeout(this.rerenderTimer);
+			this.rerenderTimer = setTimeout(() => {
+				this.rerenderTimer = null;
+				this.rerender();
+			}, 150);
+		});
 		this.replaceInput.addEventListener("keydown", (e: KeyboardEvent) => {
 			if (e.key === "Enter" && !e.isComposing) {
 				this.onReplaceAll();
@@ -236,7 +407,7 @@ export class SearchView extends ItemView {
 		});
 
 		const replaceActions = this.replaceRow.createDiv("bsr-input-actions");
-		const josaBtn = this.createToggleBtn(
+		this.josaBtn = this.createToggleBtn(
 			replaceActions,
 			"조사",
 			"Adjust Korean particles (은/는, 이/가, 을/를 …) to fit the replacement",
@@ -244,9 +415,11 @@ export class SearchView extends ItemView {
 			(active) => {
 				settings.adjustJosa = active;
 				this.plugin.saveSettings();
+				this.rerender();
 			}
 		);
-		josaBtn.addClass("bsr-toggle-wide");
+		this.josaBtn.addClass("bsr-toggle-wide");
+		this.updateJosaVisibility();
 
 		const replaceAllBtn = replaceActions.createDiv(
 			"bsr-action-btn clickable-icon"
@@ -329,11 +502,24 @@ export class SearchView extends ItemView {
 			});
 	}
 
+	/** 조사 adjustment only applies (and is only shown) for Korean text. */
+	private josaApplicable(): boolean {
+		return (
+			HANGUL.test(this.searchInput.value) ||
+			HANGUL.test(this.replaceInput.value)
+		);
+	}
+
+	private updateJosaVisibility() {
+		this.josaBtn.style.display = this.josaApplicable() ? "" : "none";
+	}
+
 	private replaceOptions(): ReplaceOptions {
 		return {
 			replaceTerm: this.replaceInput.value,
 			useRegex: this.activeSearch?.query.useRegex ?? false,
-			adjustJosa: this.plugin.settings.adjustJosa,
+			adjustJosa:
+				this.plugin.settings.adjustJosa && this.josaApplicable(),
 		};
 	}
 
@@ -362,18 +548,36 @@ export class SearchView extends ItemView {
 
 		let totalMatches = 0;
 		let totalFiles = 0;
+		let josaChanges = 0;
+		let josaGuesses = 0;
 		for (const r of this.results) {
-			const n = this.activeMatches(r).length;
-			totalMatches += n;
-			if (n > 0) totalFiles++;
+			const active = this.activeMatches(r);
+			totalMatches += active.length;
+			if (active.length > 0) totalFiles++;
+			if (this.previewOpts) {
+				for (const m of active) {
+					const change = this.searchEngine.josaChange(
+						m,
+						this.previewOpts
+					);
+					if (!change) continue;
+					josaChanges++;
+					if (change.guess) josaGuesses++;
+				}
+			}
 		}
 
 		if (totalMatches === 0 && this.searchInput?.value) {
 			this.setStatus("No results found");
 		} else if (totalMatches > 0) {
-			this.setStatus(
-				`${totalMatches} result${totalMatches !== 1 ? "s" : ""} in ${totalFiles} file${totalFiles !== 1 ? "s" : ""}`
-			);
+			let text =
+				`${plural(totalMatches, "result", "results")} in ` +
+				plural(totalFiles, "file", "files");
+			if (josaChanges > 0) {
+				text += ` · 조사 변경 ${josaChanges}`;
+				if (josaGuesses > 0) text += ` (추정 ${josaGuesses})`;
+			}
+			this.setStatus(text);
 		} else {
 			this.setStatus("");
 		}
@@ -404,6 +608,11 @@ export class SearchView extends ItemView {
 		// Keep the scroll position when re-rendering after edits.
 		const scrollTop = this.resultsContainer.scrollTop;
 		this.clearResultsArea();
+		// Preview replacements while the replace field is open and filled.
+		this.previewOpts =
+			this.showReplace && this.replaceInput.value
+				? this.replaceOptions()
+				: null;
 
 		for (const fileResult of this.results) {
 			const activeMatches = this.activeMatches(fileResult);
@@ -414,6 +623,11 @@ export class SearchView extends ItemView {
 
 		this.resultsContainer.scrollTop = scrollTop;
 		this.updateStatus();
+	}
+
+	/** Re-render current results (e.g. after the replace text changed). */
+	private rerender() {
+		if (this.activeSearch && !this.isSearching) this.renderResults();
 	}
 
 	private renderFileGroup(
@@ -511,11 +725,19 @@ export class SearchView extends ItemView {
 			context.createSpan({ text: "...", cls: "bsr-text-muted" });
 		}
 		context.createSpan({ text: before });
-		context.createSpan({
-			text: match.matchText,
-			cls: "bsr-match-highlight",
-		});
-		context.createSpan({ text: after });
+		if (this.previewOpts) {
+			const preview = this.searchEngine.preview(match, this.previewOpts);
+			renderPreview(context, preview, "inline");
+			context.createSpan({
+				text: after.substring(preview.josa?.from.length ?? 0),
+			});
+		} else {
+			context.createSpan({
+				text: match.matchText,
+				cls: "bsr-match-highlight",
+			});
+			context.createSpan({ text: after });
+		}
 		if (afterEnd < match.lineText.length) {
 			context.createSpan({ text: "...", cls: "bsr-text-muted" });
 		}
@@ -841,45 +1063,72 @@ export class SearchView extends ItemView {
 	private onReplaceAll() {
 		if (this.isReplacing || this.isSearching) return;
 
+		const opts = this.replaceOptions();
 		let matchCount = 0;
 		let fileCount = 0;
+		const groups = new Map<string, JosaGroup>();
 		for (const r of this.results) {
-			const n = this.activeMatches(r).length;
-			matchCount += n;
-			if (n > 0) fileCount++;
+			const active = this.activeMatches(r);
+			matchCount += active.length;
+			if (active.length > 0) fileCount++;
+			for (const m of active) {
+				const preview = this.searchEngine.preview(m, opts);
+				if (!preview.josa) continue;
+				const key = josaGroupKey(preview);
+				let group = groups.get(key);
+				if (!group) {
+					group = {
+						key,
+						preview,
+						guess: preview.josa.guess,
+						matches: [],
+					};
+					groups.set(key, group);
+				}
+				group.matches.push(m);
+			}
 		}
 		if (matchCount === 0) {
 			new Notice("No matches to replace");
 			return;
 		}
 
-		const opts = this.replaceOptions();
-		const target = opts.replaceTerm
-			? `"${opts.replaceTerm}"`
-			: "nothing (delete)";
-		new ConfirmModal(
+		// Guesses first, then the most frequent changes.
+		const sorted = [...groups.values()].sort(
+			(a, b) =>
+				Number(b.guess) - Number(a.guess) ||
+				b.matches.length - a.matches.length
+		);
+
+		new ReplaceAllModal(
 			this.app,
-			`Replace ${matchCount} match${matchCount !== 1 ? "es" : ""} in ` +
-				`${fileCount} file${fileCount !== 1 ? "s" : ""} with ${target}?`,
-			"Replace All",
-			(confirmed) => {
-				if (confirmed) this.doReplaceAll(opts);
+			opts.replaceTerm,
+			matchCount,
+			fileCount,
+			sorted,
+			(confirmed, excluded) => {
+				if (confirmed) this.doReplaceAll(opts, excluded);
 				else this.replaceInput.focus();
 			}
 		).open();
 	}
 
-	private async doReplaceAll(opts: ReplaceOptions) {
+	private async doReplaceAll(
+		opts: ReplaceOptions,
+		excludedJosaGroups: Set<string>
+	) {
 		this.isReplacing = true;
 		try {
 			const { files, matches } = await this.searchEngine.replaceAll(
 				this.results,
 				opts,
-				this.ignoredKeys
+				this.ignoredKeys,
+				excludedJosaGroups
 			);
 
 			new Notice(
-				`Replaced ${matches} match${matches !== 1 ? "es" : ""} in ${files} file${files !== 1 ? "s" : ""}`
+				`Replaced ${plural(matches, "match", "matches")} in ` +
+					plural(files, "file", "files")
 			);
 		} finally {
 			this.isReplacing = false;
