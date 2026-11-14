@@ -4,7 +4,15 @@ import {
 	SearchMatch,
 	FileSearchResult,
 	SearchQuery,
+	ReplaceOptions,
 } from "./types";
+import { adjustJosa, wholeWordPattern } from "./korean";
+
+interface Edit {
+	start: number;
+	end: number;
+	text: string;
+}
 
 export class SearchEngine {
 	constructor(private vault: Vault) {}
@@ -24,7 +32,7 @@ export class SearchEngine {
 			}
 
 			if (query.wholeWord) {
-				pattern = `\\b${pattern}\\b`;
+				pattern = wholeWordPattern(pattern);
 			}
 
 			const flags = query.caseSensitive ? "g" : "gi";
@@ -68,7 +76,7 @@ export class SearchEngine {
 		includePattern: string,
 		excludePattern: string
 	): TFile[] {
-		let filtered = files;
+		let filtered = files.filter((f) => f.extension === "md");
 
 		if (includePattern.trim()) {
 			const patterns = includePattern
@@ -98,6 +106,7 @@ export class SearchEngine {
 		const content = await this.vault.cachedRead(file);
 		const lines = content.split("\n");
 		const matches: SearchMatch[] = [];
+		const keyCounts = new Map<string, number>();
 		let offset = 0;
 
 		for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
@@ -106,8 +115,18 @@ export class SearchEngine {
 			let match: RegExpExecArray | null;
 
 			while ((match = regex.exec(lineText)) !== null) {
+				const baseKey = [
+					file.path,
+					lineText,
+					match.index,
+					match[0],
+				].join("\u0000");
+				const n = keyCounts.get(baseKey) ?? 0;
+				keyCounts.set(baseKey, n + 1);
+
 				matches.push({
 					id: `${file.path}:${offset + match.index}`,
+					key: `${baseKey}\u0000${n}`,
 					file,
 					line: lineIdx,
 					col: match.index,
@@ -115,6 +134,10 @@ export class SearchEngine {
 					lineText,
 					startOffset: offset + match.index,
 					endOffset: offset + match.index + match[0].length,
+					groups: Array.from(match),
+					namedGroups: match.groups
+						? { ...match.groups }
+						: undefined,
 				});
 
 				if (match[0].length === 0) {
@@ -128,27 +151,24 @@ export class SearchEngine {
 		return matches;
 	}
 
-	async search(
+	/** Search the given files (already filtered). Returns sorted results. */
+	async searchFiles(
 		query: SearchQuery,
-		includePattern: string,
-		excludePattern: string,
+		files: TFile[]
 	): Promise<FileSearchResult[]> {
 		const regex = this.buildRegex(query);
 		if (!regex) return [];
 
-		const allFiles = this.vault.getMarkdownFiles();
-		const files = this.filterFiles(allFiles, includePattern, excludePattern);
 		const results: FileSearchResult[] = [];
-
-		for (let i = 0; i < files.length; i++) {
+		for (const file of files) {
 			try {
-				const matches = await this.searchFile(files[i], regex);
+				const matches = await this.searchFile(file, regex);
 				if (matches.length > 0) {
-					results.push({ file: files[i], matches });
+					results.push({ file, matches });
 				}
 			} catch (e) {
 				console.error(
-					`Batch Search & Replace: Failed to read ${files[i].path}`,
+					`Batch Search & Replace: Failed to read ${file.path}`,
 					e
 				);
 			}
@@ -158,67 +178,119 @@ export class SearchEngine {
 		return results;
 	}
 
-	async replaceSingle(
-		match: SearchMatch,
-		replaceTerm: string
-	): Promise<boolean> {
-		try {
-			const content = await this.vault.read(match.file);
-
-			const actual = content.substring(
-				match.startOffset,
-				match.endOffset
-			);
-			if (actual !== match.matchText) {
-				new Notice(
-					`Match is stale in ${match.file.name}. Please re-search.`
-				);
-				return false;
-			}
-
-			const newContent =
-				content.substring(0, match.startOffset) +
-				replaceTerm +
-				content.substring(match.endOffset);
-			await this.vault.modify(match.file, newContent);
-			return true;
-		} catch (e) {
-			new Notice(`Failed to replace in ${match.file.name}: ${e}`);
-			return false;
-		}
+	async search(
+		query: SearchQuery,
+		includePattern: string,
+		excludePattern: string
+	): Promise<FileSearchResult[]> {
+		const files = this.filterFiles(
+			this.vault.getMarkdownFiles(),
+			includePattern,
+			excludePattern
+		);
+		return this.searchFiles(query, files);
 	}
 
+	// ── Replacement ─────────────────────────────────────────────
+
+	/** Expand $$, $&, $`, $', $1…$99 and $<name> like String.replace. */
+	private expandTemplate(template: string, match: SearchMatch): string {
+		const groupCount = match.groups.length - 1;
+		return template.replace(
+			/\$(\$|&|`|'|<([^>]*)>|\d{1,2})/g,
+			(whole, token: string, name?: string) => {
+				if (token === "$") return "$";
+				if (token === "&") return match.matchText;
+				if (token === "`")
+					return match.lineText.substring(0, match.col);
+				if (token === "'")
+					return match.lineText.substring(
+						match.col + match.matchText.length
+					);
+				if (name !== undefined) {
+					if (!match.namedGroups) return whole;
+					return match.namedGroups[name] ?? "";
+				}
+				// Prefer a two-digit group if it exists, else one digit.
+				let idx = parseInt(token, 10);
+				let rest = "";
+				if (token.length === 2 && idx > groupCount) {
+					idx = parseInt(token[0], 10);
+					rest = token[1];
+				}
+				if (idx < 1 || idx > groupCount) return whole;
+				return (match.groups[idx] ?? "") + rest;
+			}
+		);
+	}
+
+	/**
+	 * Work out the edit for one match against the current file content, or
+	 * null if the match no longer exists at its recorded offset.
+	 */
+	private buildEdit(
+		content: string,
+		match: SearchMatch,
+		opts: ReplaceOptions
+	): Edit | null {
+		const actual = content.substring(match.startOffset, match.endOffset);
+		if (actual !== match.matchText) return null;
+
+		const text = opts.useRegex
+			? this.expandTemplate(opts.replaceTerm, match)
+			: opts.replaceTerm;
+		const edit: Edit = {
+			start: match.startOffset,
+			end: match.endOffset,
+			text,
+		};
+
+		if (opts.adjustJosa) {
+			// Only the rest of the current line can hold the particle.
+			const lineEnd = content.indexOf("\n", match.endOffset);
+			const after = content.substring(
+				match.endOffset,
+				lineEnd < 0 ? content.length : lineEnd
+			);
+			const josa = adjustJosa(match.matchText, text, after);
+			if (josa) {
+				edit.end += josa.length;
+				edit.text += josa.text;
+			}
+		}
+		return edit;
+	}
+
+	/** Apply replacements for the given matches of one file. */
 	async replaceInFile(
 		file: TFile,
 		matches: SearchMatch[],
-		replaceTerm: string
+		opts: ReplaceOptions
 	): Promise<number> {
 		try {
-			let content = await this.vault.read(file);
+			const content = await this.vault.read(file);
 
-			const sorted = [...matches].sort(
-				(a, b) => b.startOffset - a.startOffset
-			);
+			const edits = matches
+				.map((m) => this.buildEdit(content, m, opts))
+				.filter((e): e is Edit => e !== null)
+				.sort((a, b) => b.start - a.start);
 
+			let result = content;
+			let limit = Infinity;
 			let replacedCount = 0;
-			for (const match of sorted) {
-				const actual = content.substring(
-					match.startOffset,
-					match.endOffset
-				);
-				if (actual !== match.matchText) {
-					continue;
-				}
-
-				content =
-					content.substring(0, match.startOffset) +
-					replaceTerm +
-					content.substring(match.endOffset);
+			for (const edit of edits) {
+				// Skip edits that would overlap one already applied.
+				if (edit.end > limit) continue;
+				result =
+					result.substring(0, edit.start) +
+					edit.text +
+					result.substring(edit.end);
+				limit = edit.start;
 				replacedCount++;
 			}
 
-			if (replacedCount > 0) {
-				await this.vault.modify(file, content);
+			if (replacedCount > 0 && result !== content) {
+				await this.vault.modify(file, result);
 			}
 			return replacedCount;
 		} catch (e) {
@@ -227,24 +299,37 @@ export class SearchEngine {
 		}
 	}
 
+	async replaceSingle(
+		match: SearchMatch,
+		opts: ReplaceOptions
+	): Promise<boolean> {
+		const count = await this.replaceInFile(match.file, [match], opts);
+		if (count === 0) {
+			new Notice(
+				`Match is stale in ${match.file.name}. Please re-search.`
+			);
+		}
+		return count > 0;
+	}
+
 	async replaceAll(
 		results: FileSearchResult[],
-		replaceTerm: string,
-		ignoredIds: Set<string>
+		opts: ReplaceOptions,
+		ignoredKeys: Set<string>
 	): Promise<{ files: number; matches: number }> {
 		let totalFiles = 0;
 		let totalMatches = 0;
 
 		for (const result of results) {
 			const activeMatches = result.matches.filter(
-				(m) => !ignoredIds.has(m.id)
+				(m) => !ignoredKeys.has(m.key)
 			);
 			if (activeMatches.length === 0) continue;
 
 			const count = await this.replaceInFile(
 				result.file,
 				activeMatches,
-				replaceTerm
+				opts
 			);
 			if (count > 0) {
 				totalFiles++;

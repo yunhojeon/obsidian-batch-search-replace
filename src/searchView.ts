@@ -1,9 +1,76 @@
-import { ItemView, MarkdownView, WorkspaceLeaf, Notice, setIcon } from "obsidian";
+import {
+	App,
+	ItemView,
+	MarkdownView,
+	Modal,
+	Notice,
+	TAbstractFile,
+	TFile,
+	WorkspaceLeaf,
+	setIcon,
+} from "obsidian";
 import type BatchSearchReplacePlugin from "./main";
 import { SearchEngine } from "./searchEngine";
-import { FileSearchResult, SearchQuery } from "./types";
+import {
+	FileSearchResult,
+	ReplaceOptions,
+	SearchMatch,
+	SearchQuery,
+} from "./types";
 
 export const VIEW_TYPE_BATCH_SEARCH = "batch-search-view";
+
+/** Delay before re-searching files that changed on disk. */
+const REFRESH_DELAY_MS = 500;
+
+interface ActiveSearch {
+	query: SearchQuery;
+	include: string;
+	exclude: string;
+}
+
+class ConfirmModal extends Modal {
+	private confirmed = false;
+
+	constructor(
+		app: App,
+		private message: string,
+		private confirmText: string,
+		private onDone: (confirmed: boolean) => void
+	) {
+		super(app);
+	}
+
+	onOpen() {
+		this.contentEl.createEl("p", { text: this.message });
+		const buttons = this.contentEl.createDiv("bsr-confirm-buttons");
+
+		const cancel = buttons.createEl("button", { text: "Cancel" });
+		cancel.addEventListener("click", () => this.close());
+
+		const ok = buttons.createEl("button", {
+			text: this.confirmText,
+			cls: "mod-warning",
+		});
+		ok.addEventListener("click", () => this.confirm());
+
+		this.scope.register([], "Enter", (e) => {
+			e.preventDefault();
+			this.confirm();
+		});
+		ok.focus();
+	}
+
+	private confirm() {
+		this.confirmed = true;
+		this.close();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+		this.onDone(this.confirmed);
+	}
+}
 
 export class SearchView extends ItemView {
 	private plugin: BatchSearchReplacePlugin;
@@ -15,22 +82,25 @@ export class SearchView extends ItemView {
 	private excludeInput: HTMLInputElement;
 	private resultsContainer: HTMLElement;
 	private statusEl: HTMLElement;
+	private statusTextEl: HTMLElement;
 	private replaceRow: HTMLElement;
 	private replaceToggle: HTMLElement;
 	private errorEl: HTMLElement;
 
-	private caseSensitiveBtn: HTMLElement;
-	private wholeWordBtn: HTMLElement;
-	private regexBtn: HTMLElement;
-
 	private results: FileSearchResult[] = [];
-	private ignoredIds: Set<string> = new Set();
+	/** Dismissed matches, by SearchMatch.key. */
+	private ignoredKeys: Set<string> = new Set();
 	private showReplace = false;
 	private isSearching = false;
+	private isReplacing = false;
 	private searchGeneration = 0;
+	private activeSearch: ActiveSearch | null = null;
 	private collapsedFiles: Set<string> = new Set();
 	private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+	private pendingRefresh: Set<string> = new Set();
 	private contextOverlay: HTMLElement | null = null;
+	private hoverToken = 0;
 
 	constructor(leaf: WorkspaceLeaf, plugin: BatchSearchReplacePlugin) {
 		super(leaf);
@@ -61,19 +131,30 @@ export class SearchView extends ItemView {
 
 		this.registerEvent(
 			this.app.workspace.on("active-leaf-change", (leaf) => {
-				if (leaf === this.leaf) {
-					this.searchInput.focus();
+				// Don't steal focus from another field in this view (e.g. the
+				// replace input the user just clicked).
+				if (
+					leaf === this.leaf &&
+					!this.containerEl.contains(document.activeElement)
+				) {
+					this.focusInput();
 				}
 			})
 		);
 
-		this.searchInput.focus();
+		this.registerVaultEvents();
+		this.focusInput();
 	}
 
-	async onClose() { }
+	async onClose() {
+		if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
+		if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
+	}
 
+	/** Focus the search field with its text selected, ready to retype. */
 	focusInput() {
 		this.searchInput.focus();
+		this.searchInput.select();
 	}
 
 	// ── Input area ──────────────────────────────────────────────
@@ -106,35 +187,36 @@ export class SearchView extends ItemView {
 		});
 
 		const searchActions = searchInputRow.createDiv("bsr-input-actions");
-		this.caseSensitiveBtn = this.createToggleBtn(
+		const settings = this.plugin.settings;
+		this.createToggleBtn(
 			searchActions,
 			"Aa",
 			"Match Case",
-			this.plugin.settings.caseSensitive,
+			settings.caseSensitive,
 			(active) => {
-				this.plugin.settings.caseSensitive = active;
+				settings.caseSensitive = active;
 				this.plugin.saveSettings();
 				if (this.searchInput.value) this.executeSearch();
 			}
 		);
-		this.wholeWordBtn = this.createToggleBtn(
+		this.createToggleBtn(
 			searchActions,
 			"ab",
-			"Match Whole Word",
-			this.plugin.settings.wholeWord,
+			"Match Whole Word (Korean particles allowed after the word)",
+			settings.wholeWord,
 			(active) => {
-				this.plugin.settings.wholeWord = active;
+				settings.wholeWord = active;
 				this.plugin.saveSettings();
 				if (this.searchInput.value) this.executeSearch();
 			}
 		);
-		this.regexBtn = this.createToggleBtn(
+		this.createToggleBtn(
 			searchActions,
 			".*",
 			"Use Regular Expression",
-			this.plugin.settings.useRegex,
+			settings.useRegex,
 			(active) => {
-				this.plugin.settings.useRegex = active;
+				settings.useRegex = active;
 				this.plugin.saveSettings();
 				if (this.searchInput.value) this.executeSearch();
 			}
@@ -148,12 +230,24 @@ export class SearchView extends ItemView {
 			cls: "bsr-field",
 		});
 		this.replaceInput.addEventListener("keydown", (e: KeyboardEvent) => {
-			if (e.key === "Enter") {
+			if (e.key === "Enter" && !e.isComposing) {
 				this.onReplaceAll();
 			}
 		});
 
 		const replaceActions = this.replaceRow.createDiv("bsr-input-actions");
+		const josaBtn = this.createToggleBtn(
+			replaceActions,
+			"조사",
+			"Adjust Korean particles (은/는, 이/가, 을/를 …) to fit the replacement",
+			settings.adjustJosa,
+			(active) => {
+				settings.adjustJosa = active;
+				this.plugin.saveSettings();
+			}
+		);
+		josaBtn.addClass("bsr-toggle-wide");
+
 		const replaceAllBtn = replaceActions.createDiv(
 			"bsr-action-btn clickable-icon"
 		);
@@ -178,9 +272,9 @@ export class SearchView extends ItemView {
 			placeholder: "files to include (e.g. notes/**, *.md)",
 			cls: "bsr-field bsr-filter-field",
 		});
-		this.includeInput.value = this.plugin.settings.filesToInclude;
+		this.includeInput.value = settings.filesToInclude;
 		this.includeInput.addEventListener("input", () => {
-			this.plugin.settings.filesToInclude = this.includeInput.value;
+			settings.filesToInclude = this.includeInput.value;
 			this.plugin.saveSettings();
 			this.scheduleSearch();
 		});
@@ -190,9 +284,9 @@ export class SearchView extends ItemView {
 			placeholder: "files to exclude (e.g. templates/**, .trash/**)",
 			cls: "bsr-field bsr-filter-field",
 		});
-		this.excludeInput.value = this.plugin.settings.filesToExclude;
+		this.excludeInput.value = settings.filesToExclude;
 		this.excludeInput.addEventListener("input", () => {
-			this.plugin.settings.filesToExclude = this.excludeInput.value;
+			settings.filesToExclude = this.excludeInput.value;
 			this.plugin.saveSettings();
 			this.scheduleSearch();
 		});
@@ -235,34 +329,58 @@ export class SearchView extends ItemView {
 			});
 	}
 
+	private replaceOptions(): ReplaceOptions {
+		return {
+			replaceTerm: this.replaceInput.value,
+			useRegex: this.activeSearch?.query.useRegex ?? false,
+			adjustJosa: this.plugin.settings.adjustJosa,
+		};
+	}
+
 	// ── Status bar ──────────────────────────────────────────────
 
 	private buildStatusBar(container: HTMLElement) {
 		this.statusEl = container.createDiv("bsr-status");
+		this.statusTextEl = this.statusEl.createSpan("bsr-status-text");
+
+		const refreshBtn = this.statusEl.createDiv(
+			"bsr-refresh-btn clickable-icon"
+		);
+		refreshBtn.setAttribute("aria-label", "Refresh results");
+		setIcon(refreshBtn, "refresh-cw");
+		refreshBtn.addEventListener("click", () => {
+			if (this.searchInput.value) this.executeSearch(true);
+		});
+	}
+
+	private setStatus(text: string) {
+		this.statusTextEl.setText(text);
 	}
 
 	private updateStatus() {
 		if (this.isSearching) return;
 
-		const totalMatches = this.results.reduce(
-			(sum, r) =>
-				sum +
-				r.matches.filter((m) => !this.ignoredIds.has(m.id)).length,
-			0
-		);
-		const totalFiles = this.results.filter((r) =>
-			r.matches.some((m) => !this.ignoredIds.has(m.id))
-		).length;
+		let totalMatches = 0;
+		let totalFiles = 0;
+		for (const r of this.results) {
+			const n = this.activeMatches(r).length;
+			totalMatches += n;
+			if (n > 0) totalFiles++;
+		}
 
 		if (totalMatches === 0 && this.searchInput?.value) {
-			this.statusEl.setText("No results found");
+			this.setStatus("No results found");
 		} else if (totalMatches > 0) {
-			this.statusEl.setText(
+			this.setStatus(
 				`${totalMatches} result${totalMatches !== 1 ? "s" : ""} in ${totalFiles} file${totalFiles !== 1 ? "s" : ""}`
 			);
 		} else {
-			this.statusEl.setText("");
+			this.setStatus("");
 		}
+	}
+
+	private activeMatches(result: FileSearchResult): SearchMatch[] {
+		return result.matches.filter((m) => !this.ignoredKeys.has(m.key));
 	}
 
 	// ── Results area ────────────────────────────────────────────
@@ -273,28 +391,34 @@ export class SearchView extends ItemView {
 		this.contextOverlay.style.display = "none";
 	}
 
-	private renderResults() {
+	private clearResultsArea() {
+		this.hoverToken++;
 		this.resultsContainer.empty();
 
 		// Recreate overlay (destroyed by empty())
 		this.contextOverlay = this.resultsContainer.createDiv("bsr-context-overlay");
 		this.contextOverlay.style.display = "none";
+	}
+
+	private renderResults() {
+		// Keep the scroll position when re-rendering after edits.
+		const scrollTop = this.resultsContainer.scrollTop;
+		this.clearResultsArea();
 
 		for (const fileResult of this.results) {
-			const activeMatches = fileResult.matches.filter(
-				(m) => !this.ignoredIds.has(m.id)
-			);
+			const activeMatches = this.activeMatches(fileResult);
 			if (activeMatches.length === 0) continue;
 
 			this.renderFileGroup(fileResult, activeMatches);
 		}
 
+		this.resultsContainer.scrollTop = scrollTop;
 		this.updateStatus();
 	}
 
 	private renderFileGroup(
 		fileResult: FileSearchResult,
-		activeMatches: typeof fileResult.matches
+		activeMatches: SearchMatch[]
 	) {
 		const group = this.resultsContainer.createDiv("bsr-file-group");
 
@@ -309,7 +433,8 @@ export class SearchView extends ItemView {
 		setIcon(fileIcon, "file-text");
 
 		const name = fileResult.file.name;
-		const folder = fileResult.file.path.replace(name, "").replace(/\/$/, "");
+		const parentPath = fileResult.file.parent?.path ?? "";
+		const folder = parentPath === "/" ? "" : parentPath;
 
 		header.createSpan({ text: name, cls: "bsr-file-name" });
 		if (folder) {
@@ -346,7 +471,7 @@ export class SearchView extends ItemView {
 
 	private renderMatchRow(
 		parent: HTMLElement,
-		match: (typeof this.results)[0]["matches"][0],
+		match: SearchMatch,
 		fileResult: FileSearchResult
 	) {
 		const row = parent.createDiv("bsr-match-row");
@@ -441,7 +566,7 @@ export class SearchView extends ItemView {
 		replaceBtn.style.display = this.showReplace ? "" : "none";
 		replaceBtn.addEventListener("click", async (e) => {
 			e.stopPropagation();
-			await this.onReplaceSingle(match, fileResult);
+			await this.onReplaceSingle(match);
 		});
 
 		// Dismiss
@@ -452,18 +577,15 @@ export class SearchView extends ItemView {
 		setIcon(dismissBtn, "x");
 		dismissBtn.addEventListener("click", (e) => {
 			e.stopPropagation();
-			this.ignoredIds.add(match.id);
+			this.ignoredKeys.add(match.key);
 			this.renderResults();
 		});
 	}
 
 	// ── Context overlay ────────────────────────────────────────
 
-	private async showContextOverlay(
-		row: HTMLElement,
-		match: (typeof this.results)[0]["matches"][0]
-	) {
-		if (!this.contextOverlay) return;
+	private async showContextOverlay(row: HTMLElement, match: SearchMatch) {
+		const token = ++this.hoverToken;
 
 		const BEFORE = 100;
 		const AFTER = 100;
@@ -474,6 +596,8 @@ export class SearchView extends ItemView {
 		} catch {
 			return;
 		}
+		// The mouse left (or results re-rendered) while reading.
+		if (token !== this.hoverToken || !this.contextOverlay) return;
 
 		const start = Math.max(0, match.startOffset - BEFORE);
 		const end = Math.min(
@@ -532,6 +656,7 @@ export class SearchView extends ItemView {
 	}
 
 	private hideContextOverlay() {
+		this.hoverToken++;
 		if (this.contextOverlay) {
 			this.contextOverlay.style.display = "none";
 		}
@@ -549,28 +674,43 @@ export class SearchView extends ItemView {
 		}, 300);
 	}
 
-	private async executeSearch() {
+	/**
+	 * Run a full search. With `keepState`, dismissed matches and collapsed
+	 * files are kept (used by refresh and after Replace All).
+	 */
+	private async executeSearch(keepState = false) {
+		// Invalidate any search or refresh still in flight.
+		const generation = ++this.searchGeneration;
+		this.pendingRefresh.clear();
+
 		const searchTerm = this.searchInput.value;
 		if (!searchTerm) {
+			this.isSearching = false;
+			this.activeSearch = null;
 			this.results = [];
-			this.ignoredIds.clear();
-			this.resultsContainer.empty();
-			this.statusEl.setText("");
+			this.ignoredKeys.clear();
+			this.clearResultsArea();
+			this.setStatus("");
 			this.errorEl.style.display = "none";
+			this.searchInput.removeClass("has-error");
 			return;
 		}
 
+		const settings = this.plugin.settings;
 		const query: SearchQuery = {
 			searchTerm,
-			replaceTerm: this.replaceInput?.value || "",
-			caseSensitive: this.plugin.settings.caseSensitive,
-			wholeWord: this.plugin.settings.wholeWord,
-			useRegex: this.plugin.settings.useRegex,
+			caseSensitive: settings.caseSensitive,
+			wholeWord: settings.wholeWord,
+			useRegex: settings.useRegex,
 		};
 
 		// Validate regex
-		const regex = this.searchEngine.buildRegex(query);
-		if (!regex) {
+		if (!this.searchEngine.buildRegex(query)) {
+			this.isSearching = false;
+			this.activeSearch = null;
+			this.results = [];
+			this.clearResultsArea();
+			this.setStatus("");
 			this.errorEl.setText("Invalid regular expression");
 			this.errorEl.style.display = "";
 			this.searchInput.addClass("has-error");
@@ -579,75 +719,172 @@ export class SearchView extends ItemView {
 		this.errorEl.style.display = "none";
 		this.searchInput.removeClass("has-error");
 
-		this.isSearching = true;
-		this.ignoredIds.clear();
-		this.collapsedFiles.clear();
-		this.statusEl.setText("Searching...");
-		this.resultsContainer.empty();
-
-		const generation = ++this.searchGeneration;
-
-		this.results = await this.searchEngine.search(
+		const search: ActiveSearch = {
 			query,
-			this.plugin.settings.filesToInclude,
-			this.plugin.settings.filesToExclude,
+			include: settings.filesToInclude,
+			exclude: settings.filesToExclude,
+		};
+
+		this.isSearching = true;
+		if (!keepState) {
+			this.ignoredKeys.clear();
+			this.collapsedFiles.clear();
+			this.clearResultsArea();
+		}
+		this.setStatus("Searching...");
+
+		const results = await this.searchEngine.search(
+			query,
+			search.include,
+			search.exclude
 		);
 
 		// A newer search was started while this one was running; discard.
 		if (generation !== this.searchGeneration) return;
 
+		this.activeSearch = search;
+		this.results = results;
 		this.isSearching = false;
+		this.renderResults();
+	}
+
+	// ── Live refresh ────────────────────────────────────────────
+
+	private registerVaultEvents() {
+		const vault = this.app.vault;
+		this.registerEvent(
+			vault.on("modify", (file) => this.queueRefresh(file.path))
+		);
+		this.registerEvent(
+			vault.on("create", (file) => this.queueRefresh(file.path))
+		);
+		this.registerEvent(
+			vault.on("delete", (file) => this.removeResults([file.path]))
+		);
+		this.registerEvent(
+			vault.on("rename", (file: TAbstractFile, oldPath: string) => {
+				this.removeResults([oldPath]);
+				this.queueRefresh(file.path);
+			})
+		);
+	}
+
+	private queueRefresh(path: string) {
+		if (!this.activeSearch) return;
+		this.pendingRefresh.add(path);
+		if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
+		this.refreshTimer = setTimeout(() => {
+			this.refreshTimer = null;
+			const paths = [...this.pendingRefresh];
+			this.pendingRefresh.clear();
+			this.refreshFiles(paths);
+		}, REFRESH_DELAY_MS);
+	}
+
+	private removeResults(paths: string[]) {
+		const set = new Set(paths);
+		const before = this.results.length;
+		this.results = this.results.filter((r) => !set.has(r.file.path));
+		if (this.results.length !== before) this.renderResults();
+	}
+
+	/** Re-search only the given files and merge them into the results. */
+	private async refreshFiles(paths: string[]) {
+		const search = this.activeSearch;
+		if (!search || this.isSearching) return;
+		const generation = this.searchGeneration;
+
+		const files: TFile[] = [];
+		for (const path of paths) {
+			const file = this.app.vault.getAbstractFileByPath(path);
+			if (file instanceof TFile) files.push(file);
+		}
+		const eligible = this.searchEngine.filterFiles(
+			files,
+			search.include,
+			search.exclude
+		);
+		const fresh = await this.searchEngine.searchFiles(
+			search.query,
+			eligible
+		);
+
+		if (generation !== this.searchGeneration) return;
+
+		const pathSet = new Set(paths);
+		this.results = this.results
+			.filter((r) => !pathSet.has(r.file.path))
+			.concat(fresh)
+			.sort((a, b) => a.file.path.localeCompare(b.file.path));
 		this.renderResults();
 	}
 
 	// ── Replace operations ──────────────────────────────────────
 
-	private async onReplaceSingle(
-		match: (typeof this.results)[0]["matches"][0],
-		fileResult: FileSearchResult
-	) {
-		const replaceTerm = this.replaceInput.value;
-		const success = await this.searchEngine.replaceSingle(
-			match,
-			replaceTerm
-		);
-
-		if (success) {
-			// Remove match and re-render
-			fileResult.matches = fileResult.matches.filter(
-				(m) => m.id !== match.id
+	private async onReplaceSingle(match: SearchMatch) {
+		if (this.isReplacing) return;
+		this.isReplacing = true;
+		try {
+			const success = await this.searchEngine.replaceSingle(
+				match,
+				this.replaceOptions()
 			);
-			this.results = this.results.filter(
-				(r) => r.matches.length > 0
-			);
-			this.renderResults();
-			new Notice("Replaced 1 match");
+			// Re-search the file right away: offsets of the remaining
+			// matches have shifted.
+			await this.refreshFiles([match.file.path]);
+			if (success) new Notice("Replaced 1 match");
+		} finally {
+			this.isReplacing = false;
 		}
 	}
 
-	private async onReplaceAll() {
-		const replaceTerm = this.replaceInput.value;
-		const activeResults = this.results.filter((r) =>
-			r.matches.some((m) => !this.ignoredIds.has(m.id))
-		);
+	private onReplaceAll() {
+		if (this.isReplacing || this.isSearching) return;
 
-		if (activeResults.length === 0) {
+		let matchCount = 0;
+		let fileCount = 0;
+		for (const r of this.results) {
+			const n = this.activeMatches(r).length;
+			matchCount += n;
+			if (n > 0) fileCount++;
+		}
+		if (matchCount === 0) {
 			new Notice("No matches to replace");
 			return;
 		}
 
-		const { files, matches } = await this.searchEngine.replaceAll(
-			this.results,
-			replaceTerm,
-			this.ignoredIds
-		);
+		const opts = this.replaceOptions();
+		const target = opts.replaceTerm
+			? `"${opts.replaceTerm}"`
+			: "nothing (delete)";
+		new ConfirmModal(
+			this.app,
+			`Replace ${matchCount} match${matchCount !== 1 ? "es" : ""} in ` +
+				`${fileCount} file${fileCount !== 1 ? "s" : ""} with ${target}?`,
+			"Replace All",
+			(confirmed) => {
+				if (confirmed) this.doReplaceAll(opts);
+				else this.replaceInput.focus();
+			}
+		).open();
+	}
 
-		new Notice(
-			`Replaced ${matches} match${matches !== 1 ? "es" : ""} in ${files} file${files !== 1 ? "s" : ""}`
-		);
+	private async doReplaceAll(opts: ReplaceOptions) {
+		this.isReplacing = true;
+		try {
+			const { files, matches } = await this.searchEngine.replaceAll(
+				this.results,
+				opts,
+				this.ignoredKeys
+			);
 
-		this.results = [];
-		this.ignoredIds.clear();
-		this.renderResults();
+			new Notice(
+				`Replaced ${matches} match${matches !== 1 ? "es" : ""} in ${files} file${files !== 1 ? "s" : ""}`
+			);
+		} finally {
+			this.isReplacing = false;
+		}
+		// Show whatever is left (dismissed matches stay hidden).
+		await this.executeSearch(true);
 	}
 }
